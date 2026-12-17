@@ -4,17 +4,36 @@ const PORT = process.env.PORT || 5000;
 
 app.use(express.json());
 
+let generator = null;
+let loadingStatus = "Initializing self-hosted AI model...";
+
+// Load the open-source SmolLM2-135M model directly into Render's memory
+(async () => {
+  try {
+    const { pipeline } = await import("@huggingface/transformers");
+    loadingStatus = "Downloading SmolLM2-135M weights (~135MB)...";
+    generator = await pipeline("text-generation", "HuggingFaceTB/SmolLM2-135M-Instruct", {
+      dtype: "q4"
+    });
+    loadingStatus = "Ready";
+    console.log("Self-hosted AI model loaded successfully!");
+  } catch (err) {
+    loadingStatus = "Model load failed: " + err.message;
+    console.error(err);
+  }
+})();
+
 app.get("/", (req, res) => {
   res.send(`<!DOCTYPE html>
 <html>
 <head>
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AI Chat</title>
+  <title>My Self-Hosted AI</title>
   <style>
     * { box-sizing: border-box; font-family: system-ui, sans-serif; }
     body { background: #0b132b; color: #ffffff; margin: 0; display: flex; flex-direction: column; height: 100vh; }
-    #top-bar { background: #1c2541; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #3a506b; }
-    select { background: #0b132b; color: #ffffff; border: 1px solid #3b82f6; padding: 8px 12px; border-radius: 6px; font-size: 0.95rem; outline: none; }
+    #top-bar { background: #1c2541; padding: 14px 18px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #3a506b; }
+    #badge { background: #1d4ed8; padding: 4px 10px; border-radius: 12px; font-size: 0.8rem; }
     #chat { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
     .msg { padding: 12px 16px; border-radius: 12px; max-width: 82%; line-height: 1.5; word-wrap: break-word; white-space: pre-wrap; }
     .user { background: #2563eb; align-self: flex-end; }
@@ -26,27 +45,18 @@ app.get("/", (req, res) => {
 </head>
 <body>
   <div id="top-bar">
-    <strong>AI Assistant</strong>
-    <select id="model">
-      <option value="default">Auto Best (Fast)</option>
-      <option value="gpt-oss">GPT-OSS 120B</option>
-      <option value="gemma4:31b">Gemma 4 (31B)</option>
-      <option value="minimax-m2.7">MiniMax M2.7</option>
-      <option value="codestral-latest">Codestral (Coding)</option>
-      <option value="pollinations">Pollinations AI</option>
-    </select>
+    <strong>Self-Hosted AI</strong>
+    <span id="badge">SmolLM2-135M (100% Local)</span>
   </div>
-  <div id="chat"><div class="msg bot">Hello! Ask me anything.</div></div>
+  <div id="chat"><div class="msg bot">Running directly on your own server! Ask me anything.</div></div>
   <form id="form">
-    <input id="input" placeholder="Ask anything..." required autocomplete="off" />
+    <input id="input" placeholder="Type a message..." required autocomplete="off" />
     <button type="submit">Send</button>
   </form>
   <script>
     const chat = document.getElementById("chat");
     const form = document.getElementById("form");
     const input = document.getElementById("input");
-    const modelSelect = document.getElementById("model");
-    let history = [];
 
     form.onsubmit = async (e) => {
       e.preventDefault();
@@ -61,23 +71,20 @@ app.get("/", (req, res) => {
 
       const botDiv = document.createElement("div");
       botDiv.className = "msg bot";
-      botDiv.textContent = "Thinking...";
+      botDiv.textContent = "Generating on server CPU...";
       chat.appendChild(botDiv);
       chat.scrollTop = chat.scrollHeight;
-
-      history.push({ role: "user", content: text });
 
       try {
         const res = await fetch("/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ messages: history, model: modelSelect.value })
+          body: JSON.stringify({ prompt: text })
         });
         const data = await res.json();
         botDiv.textContent = data.reply;
-        history.push({ role: "assistant", content: data.reply });
       } catch (err) {
-        botDiv.textContent = "Server waking up—wait 30 seconds and try again.";
+        botDiv.textContent = "Server is still starting up—wait 20 seconds and try again.";
       }
       chat.scrollTop = chat.scrollHeight;
     };
@@ -86,61 +93,21 @@ app.get("/", (req, res) => {
 </html>`);
 });
 
-async function askPollinations(messages) {
-  const key = process.env.POLLINATIONS_KEY;
-  if (key) {
-    const res = await fetch("https://gen.pollinations.ai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer " + key
-      },
-      body: JSON.stringify({ model: "openai", messages })
-    });
-    const data = await res.json();
-    if (data.choices?.[0]?.message?.content) return data.choices[0].message.content;
-  }
-  const lastPrompt = messages[messages.length - 1]?.content || "";
-  const fallback = await fetch("https://text.pollinations.ai/" + encodeURIComponent(lastPrompt));
-  return await fallback.text();
-}
-
 app.post("/chat", async (req, res) => {
-  const { messages, model } = req.body;
-
-  if (model === "pollinations") {
-    try {
-      const reply = await askPollinations(messages);
-      return res.json({ reply });
-    } catch (err) {
-      return res.json({ reply: "Pollinations error: " + err.message });
-    }
+  if (!generator) {
+    return res.json({ reply: "Model is still warming up (" + loadingStatus + "). Try again in 15 seconds!" });
   }
-
   try {
-    const response = await fetch("https://api.llm7.io/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer unused"
-      },
-      body: JSON.stringify({
-        model: model || "default",
-        messages: messages
-      })
-    });
-    const data = await response.json();
-    const reply = data.choices?.[0]?.message?.content;
-    if (reply) return res.json({ reply });
-    throw new Error(data.error?.message || "HTTP " + response.status);
+    const messages = [
+      { role: "system", content: "You are a helpful, concise AI assistant." },
+      { role: "user", content: req.body.prompt }
+    ];
+    const output = await generator(messages, { max_new_tokens: 150, temperature: 0.7 });
+    const reply = output[0].generated_text.at(-1).content;
+    res.json({ reply });
   } catch (err) {
-    try {
-      const reply = await askPollinations(messages);
-      return res.json({ reply });
-    } catch (e) {
-      return res.json({ reply: "Error: " + err.message });
-    }
+    res.json({ reply: "Generation error: " + err.message });
   }
 });
 
-app.listen(PORT, () => console.log("AI server running on port " + PORT));
+app.listen(PORT, () => console.log("Self-hosted AI listening on port " + PORT));
