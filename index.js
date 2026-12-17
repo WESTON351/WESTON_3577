@@ -28,11 +28,12 @@ app.get("/", (req, res) => {
   <div id="top-bar">
     <strong>AI Assistant</strong>
     <select id="model">
-      <option value="gpt-oss">GPT-OSS 120B (Fast)</option>
+      <option value="default">Auto Best (Fast)</option>
+      <option value="gpt-oss">GPT-OSS 120B</option>
       <option value="gemma4:31b">Gemma 4 (31B)</option>
       <option value="minimax-m2.7">MiniMax M2.7</option>
       <option value="codestral-latest">Codestral (Coding)</option>
-      <option value="pollinations">Pollinations (Backup)</option>
+      <option value="pollinations">Pollinations AI</option>
     </select>
   </div>
   <div id="chat"><div class="msg bot">Hello! Ask me anything.</div></div>
@@ -51,7 +52,7 @@ app.get("/", (req, res) => {
       e.preventDefault();
       const text = input.value.trim();
       if (!text) return;
-      input.value = '';
+      input.value = "";
 
       const userDiv = document.createElement("div");
       userDiv.className = "msg user";
@@ -76,7 +77,7 @@ app.get("/", (req, res) => {
         botDiv.textContent = data.reply;
         history.push({ role: "assistant", content: data.reply });
       } catch (err) {
-        botDiv.textContent = "Server error. Wait 30 seconds for Render to wake up and try again.";
+        botDiv.textContent = "Server waking up—wait 30 seconds and try again.";
       }
       chat.scrollTop = chat.scrollHeight;
     };
@@ -85,45 +86,59 @@ app.get("/", (req, res) => {
 </html>`);
 });
 
+async function askPollinations(messages) {
+  const key = process.env.POLLINATIONS_KEY;
+  if (key) {
+    const res = await fetch("https://gen.pollinations.ai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + key
+      },
+      body: JSON.stringify({ model: "openai", messages })
+    });
+    const data = await res.json();
+    if (data.choices?.[0]?.message?.content) return data.choices[0].message.content;
+  }
+  const lastPrompt = messages[messages.length - 1]?.content || "";
+  const fallback = await fetch("https://text.pollinations.ai/" + encodeURIComponent(lastPrompt));
+  return await fallback.text();
+}
+
 app.post("/chat", async (req, res) => {
   const { messages, model } = req.body;
-  const lastPrompt = messages[messages.length - 1]?.content || "";
 
   if (model === "pollinations") {
     try {
-      const response = await fetch("https://pollinations.ai" + encodeURIComponent(lastPrompt));
-      const reply = await response.text();
+      const reply = await askPollinations(messages);
       return res.json({ reply });
     } catch (err) {
-      return res.json({ reply: "Pollinations backup failed." });
+      return res.json({ reply: "Pollinations error: " + err.message });
     }
   }
 
   try {
-    const response = await fetch("https://llm7.io", {
+    const response = await fetch("https://api.llm7.io/v1/chat/completions", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "Authorization": "Bearer unused"
       },
       body: JSON.stringify({
-        model: model || "gpt-oss",
+        model: model || "default",
         messages: messages
       })
     });
     const data = await response.json();
     const reply = data.choices?.[0]?.message?.content;
-    if (reply) {
-      return res.json({ reply });
-    }
-    throw new Error("Empty LLM7 response");
+    if (reply) return res.json({ reply });
+    throw new Error(data.error?.message || "HTTP " + response.status);
   } catch (err) {
     try {
-      const fallback = await fetch("https://pollinations.ai" + encodeURIComponent(lastPrompt));
-      const reply = await fallback.text();
+      const reply = await askPollinations(messages);
       return res.json({ reply });
     } catch (e) {
-      return res.json({ reply: "Both AI providers are temporarily busy. Try again in a few seconds." });
+      return res.json({ reply: "Error: " + err.message });
     }
   }
 });
