@@ -4,7 +4,6 @@ const PORT = process.env.PORT || 5000;
 
 app.use(express.json());
 
-// Serves the blue AI chat interface
 app.get("/", (req, res) => {
   res.send(`<!DOCTYPE html>
 <html>
@@ -36,7 +35,7 @@ app.get("/", (req, res) => {
       <option value="pollinations">Pollinations (Backup)</option>
     </select>
   </div>
-  <div id="chat"><div class="msg bot">Hello! Ask me anything—no 45-second wait.</div></div>
+  <div id="chat"><div class="msg bot">Hello! Ask me anything.</div></div>
   <form id="form">
     <input id="input" placeholder="Ask anything..." required autocomplete="off" />
     <button type="submit">Send</button>
@@ -86,7 +85,6 @@ app.get("/", (req, res) => {
 </html>`);
 });
 
-// Routes messages through LLM7.io on Render's backend (no browser CORS blocks, no 45s limit)
 app.post("/chat", async (req, res) => {
   const { messages, model } = req.body;
   const lastPrompt = messages[messages.length - 1]?.content || "";
@@ -120,7 +118,6 @@ app.post("/chat", async (req, res) => {
     }
     throw new Error("Empty LLM7 response");
   } catch (err) {
-    // Automatic fallback to Pollinations if LLM7 is busy
     try {
       const fallback = await fetch("https://pollinations.ai" + encodeURIComponent(lastPrompt));
       const reply = await fallback.text();
