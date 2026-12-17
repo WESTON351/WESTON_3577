@@ -29,13 +29,14 @@ app.get("/", (req, res) => {
   <div id="top-bar">
     <strong>AI Assistant</strong>
     <select id="model">
-      <option value="openai">GPT (Default)</option>
-      <option value="deepseek">DeepSeek</option>
-      <option value="mistral">Mistral</option>
-      <option value="llama">Llama</option>
+      <option value="gpt-oss">GPT-OSS 120B (Fast)</option>
+      <option value="gemma4:31b">Gemma 4 (31B)</option>
+      <option value="minimax-m2.7">MiniMax M2.7</option>
+      <option value="codestral-latest">Codestral (Coding)</option>
+      <option value="pollinations">Pollinations (Backup)</option>
     </select>
   </div>
-  <div id="chat"><div class="msg bot">Hello! Ask me anything.</div></div>
+  <div id="chat"><div class="msg bot">Hello! Ask me anything—no 45-second wait.</div></div>
   <form id="form">
     <input id="input" placeholder="Ask anything..." required autocomplete="off" />
     <button type="submit">Send</button>
@@ -45,12 +46,13 @@ app.get("/", (req, res) => {
     const form = document.getElementById("form");
     const input = document.getElementById("input");
     const modelSelect = document.getElementById("model");
+    let history = [];
 
     form.onsubmit = async (e) => {
       e.preventDefault();
       const text = input.value.trim();
       if (!text) return;
-      input.value = "";
+      input.value = '';
 
       const userDiv = document.createElement("div");
       userDiv.className = "msg user";
@@ -63,14 +65,17 @@ app.get("/", (req, res) => {
       chat.appendChild(botDiv);
       chat.scrollTop = chat.scrollHeight;
 
+      history.push({ role: "user", content: text });
+
       try {
         const res = await fetch("/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt: text, model: modelSelect.value })
+          body: JSON.stringify({ messages: history, model: modelSelect.value })
         });
         const data = await res.json();
         botDiv.textContent = data.reply;
+        history.push({ role: "assistant", content: data.reply });
       } catch (err) {
         botDiv.textContent = "Server error. Wait 30 seconds for Render to wake up and try again.";
       }
@@ -81,16 +86,48 @@ app.get("/", (req, res) => {
 </html>`);
 });
 
-// Fetches the AI response on Render's server (bypasses school Wi-Fi blocks)
+// Routes messages through LLM7.io on Render's backend (no browser CORS blocks, no 45s limit)
 app.post("/chat", async (req, res) => {
-  const { prompt, model } = req.body;
+  const { messages, model } = req.body;
+  const lastPrompt = messages[messages.length - 1]?.content || "";
+
+  if (model === "pollinations") {
+    try {
+      const response = await fetch("https://pollinations.ai" + encodeURIComponent(lastPrompt));
+      const reply = await response.text();
+      return res.json({ reply });
+    } catch (err) {
+      return res.json({ reply: "Pollinations backup failed." });
+    }
+  }
+
   try {
-    const url = "https://text.pollinations.ai/" + encodeURIComponent(prompt) + "?model=" + encodeURIComponent(model || "openai");
-    const response = await fetch(url);
-    const reply = await response.text();
-    res.json({ reply });
+    const response = await fetch("https://llm7.io", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer unused"
+      },
+      body: JSON.stringify({
+        model: model || "gpt-oss",
+        messages: messages
+      })
+    });
+    const data = await response.json();
+    const reply = data.choices?.[0]?.message?.content;
+    if (reply) {
+      return res.json({ reply });
+    }
+    throw new Error("Empty LLM7 response");
   } catch (err) {
-    res.json({ reply: "Could not reach AI provider." });
+    // Automatic fallback to Pollinations if LLM7 is busy
+    try {
+      const fallback = await fetch("https://pollinations.ai" + encodeURIComponent(lastPrompt));
+      const reply = await fallback.text();
+      return res.json({ reply });
+    } catch (e) {
+      return res.json({ reply: "Both AI providers are temporarily busy. Try again in a few seconds." });
+    }
   }
 });
 
