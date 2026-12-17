@@ -1,75 +1,97 @@
 const express = require("express");
-const cookieParser = require("cookie-parser");
-const { createProxyMiddleware, responseInterceptor } = require("http-proxy-middleware");
-
 const app = express();
-const storedCookies = [];
 const PORT = process.env.PORT || 5000;
 
-app.use(cookieParser());
+app.use(express.json());
 
-const customProxy = createProxyMiddleware({
-  target: "https://arsenic.smartfoloo.space/",
-  changeOrigin: true,
-  ws: true,
-  selfHandleResponse: true,
-  on: {
-    proxyReq: (proxyReq) => {
-      storedCookies.forEach((cookie) => {
-        proxyReq.setHeader("cookie", `${cookie.name}=${cookie.value}`);
-      });
-      // Prevent gzip compression so we can cleanly inject our UI cleaner
-      proxyReq.removeHeader("accept-encoding");
-    },
-    proxyRes: responseInterceptor(async (responseBuffer, proxyRes, req, res) => {
-      const contentType = proxyRes.headers["content-type"] || "";
-      if (contentType.includes("text/html")) {
-        let html = responseBuffer.toString("utf8");
-        const isolateScript = `
-          <style>
-            /* Hide navigation sidebars, headers, and branding */
-            nav, aside, header, footer, [class*="sidebar"], [class*="navbar"], [class*="nav-"], [class*="brand"], [class*="logo"] {
-              display: none !important;
-            }
-            main, [class*="content"], [class*="chat"], [class*="container"] {
-              margin-left: 0 !important;
-              width: 100vw !important;
-              max-width: 100vw !important;
-            }
-          </style>
-          <script>
-            window.addEventListener("DOMContentLoaded", () => {
-              // Automatically click the AI tab/button if not already on the AI screen
-              const interval = setInterval(() => {
-                const links = Array.from(document.querySelectorAll("a, button"));
-                const aiBtn = links.find(el => el.textContent.trim().toLowerCase() === "ai" || (el.getAttribute("href") && el.getAttribute("href").includes("ai")));
-                if (aiBtn) {
-                  aiBtn.click();
-                  clearInterval(interval);
-                }
-              }, 300);
-              setTimeout(() => clearInterval(interval), 5000);
-            });
-          </script>
-        `;
-        return html.replace("</head>", isolateScript + "</head>");
+// Serves the blue AI chat interface
+app.get("/", (req, res) => {
+  res.send(`<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Chat</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, sans-serif; }
+    body { background: #0b132b; color: #ffffff; margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    #top-bar { background: #1c2541; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #3a506b; }
+    select { background: #0b132b; color: #ffffff; border: 1px solid #3b82f6; padding: 8px 12px; border-radius: 6px; font-size: 0.95rem; outline: none; }
+    #chat { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .msg { padding: 12px 16px; border-radius: 12px; max-width: 82%; line-height: 1.5; word-wrap: break-word; white-space: pre-wrap; }
+    .user { background: #2563eb; align-self: flex-end; }
+    .bot { background: #1c2541; border: 1px solid #3a506b; align-self: flex-start; }
+    #form { display: flex; padding: 12px; background: #1c2541; gap: 8px; border-top: 1px solid #3a506b; }
+    input { flex: 1; padding: 12px; border-radius: 8px; border: 1px solid #3b82f6; background: #0b132b; color: white; outline: none; font-size: 1rem; }
+    button { padding: 12px 20px; background: #2563eb; color: white; border: none; border-radius: 8px; cursor: pointer; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <div id="top-bar">
+    <strong>AI Assistant</strong>
+    <select id="model">
+      <option value="openai">GPT (Default)</option>
+      <option value="deepseek">DeepSeek</option>
+      <option value="mistral">Mistral</option>
+      <option value="llama">Llama</option>
+    </select>
+  </div>
+  <div id="chat"><div class="msg bot">Hello! Ask me anything.</div></div>
+  <form id="form">
+    <input id="input" placeholder="Ask anything..." required autocomplete="off" />
+    <button type="submit">Send</button>
+  </form>
+  <script>
+    const chat = document.getElementById("chat");
+    const form = document.getElementById("form");
+    const input = document.getElementById("input");
+    const modelSelect = document.getElementById("model");
+
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+
+      const userDiv = document.createElement("div");
+      userDiv.className = "msg user";
+      userDiv.textContent = text;
+      chat.appendChild(userDiv);
+
+      const botDiv = document.createElement("div");
+      botDiv.className = "msg bot";
+      botDiv.textContent = "Thinking...";
+      chat.appendChild(botDiv);
+      chat.scrollTop = chat.scrollHeight;
+
+      try {
+        const res = await fetch("/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: text, model: modelSelect.value })
+        });
+        const data = await res.json();
+        botDiv.textContent = data.reply;
+      } catch (err) {
+        botDiv.textContent = "Server error. Wait 30 seconds for Render to wake up and try again.";
       }
-      return responseBuffer;
-    })
+      chat.scrollTop = chat.scrollHeight;
+    };
+  </script>
+</body>
+</html>`);
+});
+
+// Fetches the AI response on Render's server (bypasses school Wi-Fi blocks)
+app.post("/chat", async (req, res) => {
+  const { prompt, model } = req.body;
+  try {
+    const url = "https://text.pollinations.ai/" + encodeURIComponent(prompt) + "?model=" + encodeURIComponent(model || "openai");
+    const response = await fetch(url);
+    const reply = await response.text();
+    res.json({ reply });
+  } catch (err) {
+    res.json({ reply: "Could not reach AI provider." });
   }
 });
 
-app.use((req, res, next) => {
-  const ignoredPaths = ["/404.html"];
-  if (!ignoredPaths.includes(req.url)) {
-    customProxy(req, res, next);
-  } else {
-    next();
-  }
-});
-
-const server = app.listen(PORT, () => {
-  console.log(`Server listening on port ${PORT}`);
-});
-
-server.on("upgrade", customProxy.upgrade);
+app.listen(PORT, () => console.log("AI server running on port " + PORT));
